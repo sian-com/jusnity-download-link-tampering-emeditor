@@ -1,4 +1,4 @@
-name: jusnity-lab-d224-main
+name: jusnity-lab-d224-solution
 
 services:
   db:
@@ -9,6 +9,8 @@ services:
       POSTGRES_PASSWORD: demo_pg_root_pass_change_me
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    networks:
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d dl_portal"]
       interval: 2s
@@ -20,12 +22,18 @@ services:
     environment:
       DATABASE_URL: postgresql://portal_app:portal_app_demo_pass@db:5432/dl_portal
       SITE_ROOT: /srv/site
+      THEME_BASELINE_DIR: /app/theme_baseline
     volumes:
-      # テーマとアップロードが同じ書き込み可能な領域に同居している
+      # テーマは root 所有（アプリの実行ユーザーは書き込めない）。書き込めるのは uploads/ だけ
       - site_data:/srv/site
     depends_on:
       db:
         condition: service_healthy
+    expose:
+      - "8000"
+    networks:
+      - frontend
+      - backend
 
   gateway:
     image: nginx:1.27-alpine
@@ -37,6 +45,13 @@ services:
       - app
     ports:
       - "127.0.0.1:${LAB_PORT:-25120}:8080"
+    networks:
+      - frontend
 
 volumes:
   site_data:
+
+networks:
+  frontend:
+  backend:
+    internal: true
