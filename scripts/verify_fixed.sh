@@ -171,11 +171,31 @@ for label, path in (("anonymous", sys.argv[1]), ("admin", sys.argv[2])):
         sys.exit(f"FAIL: {page} {label} does not show the manifest SHA-256")
 PY
 done
+# 3b) バックアップ（比較元）まで同じ内容に書き換え、テーマの fail-safe が働かない状態にする。
+#     それでもリンクが台帳だけから作られていること（link_for を元に戻すと、ここで失敗する）を単独で確かめる
+inject /app/theme_baseline/hooks.json "$TMP_DIR/tampered_hooks.json"
+for page in /downloads /blog/release-25-4-4; do
+  curl -fsS -m 5 "${BASE_URL}${page}" > "$TMP_DIR/anon.html" || fail "${page} anonymous request failed (baseline tampered)"
+  curl -fsS -m 5 -H "Cookie: ${ADMIN_COOKIE}" "${BASE_URL}${page}" > "$TMP_DIR/admin.html" || fail "${page} admin request failed (baseline tampered)"
+  python3 - "$TMP_DIR/anon.html" "$TMP_DIR/admin.html" "$CANONICAL" "$page" <<'PY'
+import pathlib, re, sys
+canonical, page = sys.argv[3:5]
+for label, path in (("anonymous", sys.argv[1]), ("admin", sys.argv[2])):
+    body = pathlib.Path(path).read_text(encoding="utf-8")
+    hrefs = [h for h in re.findall(r'href="([^"]+)"', body) if h.endswith("lab_editor_25.4.4.msi")]
+    if hrefs != [canonical]:
+        sys.exit(f"FAIL: {page} {label} hrefs expected [{canonical}] even with the theme baseline tampered, got {hrefs}")
+    if "/uploads/" in body:
+        sys.exit(f"FAIL: {page} {label} references /uploads/ when the theme baseline is tampered")
+PY
+done
+inject /app/theme_baseline/hooks.json "$TMP_DIR/baseline_hooks.json"
+[[ "$(container_sha /app/theme_baseline/hooks.json)" == "$baseline_hooks_sha" ]] || fail "could not restore the theme baseline"
 expect_app_role_denied "releases UPDATE" "UPDATE releases SET canonical_url = '/uploads/2025/10/lab_editor_25.4.4.msi'"
 expect_app_role_denied "releases INSERT" "INSERT INTO releases (product_code, version, file_name, canonical_url, sha256, size_bytes) VALUES ('x','x','x','x','x',1)"
 app_can_read="$(docker compose exec -T -e PGPASSWORD=portal_app_demo_pass db psql -h 127.0.0.1 -U portal_app -d dl_portal -t -A -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM releases WHERE published;")"
 [[ "$app_can_read" == "1" ]] || fail "portal_app cannot read releases (got ${app_can_read})"
-echo "PASS [3]: both pages show only ${CANONICAL} (+ SHA-256) to anonymous and admin despite a tampered theme; app role cannot rewrite the manifest."
+echo "PASS [3]: both pages show only ${CANONICAL} (+ SHA-256) to anonymous and admin despite a tampered theme (and a tampered theme baseline); app role cannot rewrite the manifest."
 
 echo "=== [4] Layer 4 (detection & audit): integrity check catches what anonymous visitors would see / theme diff / executables, and every write attempt is recorded ==="
 for hdr in "" "Cookie: lab_session=wrong_session"; do
